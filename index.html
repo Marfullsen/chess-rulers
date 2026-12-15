@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Reach rulers for chess pieces</title>
+<meta name="claude:search" content="An interactive 3D chessboard that teaches how far each chess piece can move. Every piece has an acrylic ruler laid over the board, with holes on the squares it can reach. Tap a square to move the piece, drag to rotate the view. Like a chess move-range visualizer or a 3D-printable move template.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400;600&display=swap">
+<style>
+:root{--bg:#dde5ea;--panel:#f7f9fa;--ink:#16222b;--mute:#566772;--line:#c3cfd6;--act:#16222b;--actink:#f7f9fa;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1a22;--panel:#17232d;--ink:#e8eef2;--mute:#97a8b3;--line:#2b3b47;--act:#e8eef2;--actink:#0f1a22}}
+:root[data-theme="dark"]{--bg:#0f1a22;--panel:#17232d;--ink:#e8eef2;--mute:#97a8b3;--line:#2b3b47;--act:#e8eef2;--actink:#0f1a22}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 "Familjen Grotesk",system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+#v{flex:1;min-height:0;position:relative;touch-action:none}
+#v canvas{display:block;width:100%;height:100%}
+#hud{position:absolute;left:14px;top:10px;right:14px;pointer-events:none}
+#hud b{font-size:20px;font-weight:600;display:block}
+#msg{color:var(--mute);font-size:13px}
+#panel{background:var(--panel);border-top:1px solid var(--line);padding:10px 12px 12px}
+#picks{display:flex;gap:6px}
+#picks button{flex:1;display:flex;flex-direction:column;align-items:center;padding:6px 0 5px;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:10px;font:inherit;font-size:11px;cursor:pointer}
+#picks button span{font-size:26px;line-height:1.1}
+#picks button[aria-pressed=true]{background:var(--act);color:var(--actink);border-color:var(--act)}
+button:focus-visible{outline:2px solid #19c7a0;outline-offset:2px}
+#stat{margin:10px 0 2px;font-weight:600}
+#note{margin:0 0 8px;color:var(--mute);font-size:13.5px;max-width:60ch}
+#foot{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12.5px;color:var(--mute)}
+.k::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;border:3px solid var(--c);margin-right:5px;vertical-align:-2px}
+.m{--c:#19c7a0}.c{--c:#ff5d73}.f{--c:#ffb703}
+#gh{margin-left:auto;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:999px;padding:4px 12px;font:inherit;font-size:12.5px;cursor:pointer}
+#gh[aria-pressed=true]{background:var(--act);color:var(--actink);border-color:var(--act)}
+</style></head><body>
+<div id="v"><div id="hud"><b>Reach rulers</b><span id="msg"></span></div></div>
+<div id="panel">
+<div id="picks"></div>
+<p id="stat"></p><p id="note"></p>
+<div id="foot"><span class="k m">Move or capture</span><span class="k c">Capture only</span><span class="k f">First move only</span><button id="gh" aria-pressed="true">Ghost pieces</button></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=THREE,FL="abcdefgh",S2=Math.SQRT2,HINT="Tap a square to move. Drag to look around.";
+const D=[[1,0],[0,1],[-1,0],[0,-1]],X=[[1,1],[-1,1],[-1,-1],[1,-1]];
+const rng=(n,t)=>Array.from({length:n},(_,i)=>[i+1,t]);
+const ray=(ds,n,t='m')=>ds.map(([dx,dy])=>({dx,dy,h:rng(n,t)}));
+const SPEC={
+king:{n:"King",g:"♔",d:"One step in any direction, so the ruler has just eight holes, each one square from the centre.",arms:[...ray(D,1),...ray(X,1)]},
+queen:{n:"Queen",g:"♕",d:"Any distance along a rank, file or diagonal. Rook and bishop rulers combined.",arms:[...ray(D,7),...ray(X,7)]},
+rook:{n:"Rook",g:"♖",d:"Any distance along a rank or file. Four straight arms.",arms:ray(D,7)},
+bishop:{n:"Bishop",g:"♗",d:"Any distance along a diagonal, so it only ever visits squares of one colour.",arms:ray(X,7)},
+knight:{n:"Knight",g:"♘",d:"Jumps two squares one way and one the other. It ignores pieces in between, so its arms are thin bridges.",arms:[[1,2],[2,1],[-1,2],[-2,1],[-1,-2],[-2,-1],[1,-2],[2,-1]].map(([dx,dy])=>({dx,dy,kn:1,h:[[1,'m']]}))},
+pawn:{n:"Pawn",g:"♙",d:"One step forward, or two from its starting rank. It captures one square diagonally forward. This ruler is for a white pawn.",arms:[{dx:0,dy:1,h:[[1,'m'],[2,'f']]},...ray([[1,1],[-1,1]],1,'c')]}
+};
+const CL={m:'#19c7a0',c:'#ff5d73',f:'#ffb703'};
+const cv=document.getElementById('v'),$=id=>document.getElementById(id);
+const R=new T.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.outputEncoding=T.sRGBEncoding;R.shadowMap.enabled=true;cv.appendChild(R.domElement);
+const scene=new T.Scene(),cam=new T.PerspectiveCamera(42,1,.1,100);
+const bgv=()=>scene.background=new T.Color(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+bgv();matchMedia('(prefers-color-scheme:dark)').addEventListener('change',bgv);
+scene.add(new T.HemisphereLight(0xffffff,0x556677,.75));
+const sun=new T.DirectionalLight(0xffffff,.85);sun.position.set(5,11,7);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
+Object.assign(sun.shadow.camera,{left:-9,right:9,top:9,bottom:-9});scene.add(sun);
+const gnd=new T.Mesh(new T.PlaneGeometry(80,80),new T.ShadowMaterial({opacity:.28}));gnd.rotation.x=-Math.PI/2;gnd.position.y=-.22;gnd.receiveShadow=true;scene.add(gnd);
+const frame=new T.Mesh(new T.BoxGeometry(9,.2,9),new T.MeshStandardMaterial({color:0x2b1d14,roughness:.6}));frame.position.y=-.11;scene.add(frame);
+const wx=f=>f-3.5,wz=r=>3.5-r,sq=[],sqm=[];
+for(let r=0;r<8;r++)for(let f=0;f<8;f++){const base=(f+r)%2?'#d8bf94':'#6a4631',m=new T.MeshStandardMaterial({color:base,roughness:.55});
+const b=new T.Mesh(new T.BoxGeometry(1,.2,1),m);b.position.set(wx(f),-.1,wz(r));b.receiveShadow=true;b.userData={f,r};scene.add(b);sq.push({m,base});sqm.push(b)}
+/* pieces */
+const ivory=new T.MeshStandardMaterial({color:0xf2ece0,roughness:.4});
+const lathe=p=>new T.Mesh(new T.LatheGeometry([[0,0],[.33,0],[.33,.07],[.26,.13],...p].map(([x,y])=>new T.Vector2(x,y)),28),ivory);
+const sph=(r,y,sy=1)=>{const m=new T.Mesh(new T.SphereGeometry(r,20,14),ivory);m.position.y=y;m.scale.y=sy;return m};
+const box=(w,h,d,x,y,z,rx=0)=>{const m=new T.Mesh(new T.BoxGeometry(w,h,d),ivory);m.position.set(x,y,z);m.rotation.x=rx;return m};
+function makePiece(t){const g=new T.Group();
+if(t=='pawn'){g.add(lathe([[.13,.38],[.2,.44],[.1,.5],[0,.5]]),sph(.17,.64))}
+if(t=='rook'){g.add(lathe([[.2,.5],[.3,.56],[.3,.78],[0,.78]]));for(let i=0;i<4;i++){const a=i*Math.PI/2;g.add(box(.12,.12,.12,Math.cos(a)*.22,.84,Math.sin(a)*.22))}}
+if(t=='bishop'){g.add(lathe([[.13,.45],[.22,.5],[.14,.56],[0,.56]]),sph(.17,.76,1.35),sph(.05,1.03))}
+if(t=='queen'){g.add(lathe([[.13,.55],[.27,.7],[.2,.76],[.27,.92],[0,.92]]),sph(.07,1.0))}
+if(t=='king'){g.add(lathe([[.14,.58],[.28,.72],[.22,.8],[.26,.94],[0,.94]]),box(.07,.3,.07,0,1.1,0),box(.22,.07,.07,0,1.12,0))}
+if(t=='knight'){g.add(lathe([[.22,.2],[.2,.3],[0,.3]]),box(.2,.5,.3,0,.55,0,.3),box(.2,.22,.36,0,.82,.1),box(.18,.14,.22,0,.76,.32),box(.04,.1,.06,.06,.97,-.04),box(.04,.1,.06,-.06,.97,-.04));g.rotation.y=Math.PI}
+g.traverse(o=>{if(o.isMesh)o.castShadow=true});return g}
+/* rulers */
+const acry=(c,o)=>new T.MeshPhysicalMaterial({color:c,transparent:true,opacity:o,roughness:.15,clearcoat:1});
+const body=acry('#a9c2ff',.74),hubm=acry('#6f86ff',.9),ln=new T.LineBasicMaterial({color:0x2a3a8a,transparent:true,opacity:.6});
+const plate=(s,t)=>new T.ExtrudeGeometry(s,{depth:t,bevelEnabled:false,curveSegments:40});
+const hole=(s,x)=>{const h=new T.Path();h.absarc(x,0,.38,0,7,true);s.holes.push(h)};
+function rect(x0,x1,w,hs){const s=new T.Shape();s.moveTo(x0,-w/2);s.lineTo(x1,-w/2);s.lineTo(x1,w/2);s.lineTo(x0,w/2);s.closePath();hs.forEach(x=>hole(s,x));return s}
+function disc(r,withHole){const s=new T.Shape();s.absarc(0,0,r,0,7,false);if(withHole)hole(s,0);return s}
+const GM={};for(const k in CL)GM[k]=new T.MeshStandardMaterial({color:CL[k],transparent:true,opacity:.5,roughness:.4});
+let piece,ruler,holes=[],type,pf=3,pr=3,vx=wx(3),vz=wz(3),drop=0;
+function buildRuler(spec,proto){const g=new T.Group();holes=[];
+const put=(geo,mat,x,z,ry)=>{const p=new T.Group(),m=new T.Mesh(geo,mat);m.rotation.x=-Math.PI/2;m.add(new T.LineSegments(new T.EdgesGeometry(geo,35),ln));p.add(m);p.position.set(x,0,z);p.rotation.y=ry;g.add(p)};
+put(plate(disc(.62,1),.12),hubm,0,0,0);
+spec.arms.forEach(a=>{const st=Math.hypot(a.dx,a.dy),ang=Math.atan2(a.dy,a.dx),c=Math.cos(ang),s=Math.sin(ang),mk=Math.max(...a.h.map(h=>h[0])),th=a.dx&&a.dy&&!a.kn?.07:.08;
+if(a.kn){put(plate(rect(.3,st,.26,[]),th),body,0,0,ang);put(plate(disc(.5,1),th),body,c*st,-s*st,0)}
+else put(plate(rect(.3,mk*st+.5,.84,a.h.map(h=>h[0]*st)),th),body,0,0,ang);
+a.h.forEach(([k,t])=>{const dx=a.dx*k,dz=-a.dy*k,rm=new T.MeshBasicMaterial({color:CL[t],transparent:true,side:2}),ring=new T.Mesh(new T.RingGeometry(.4,.46,48),rm);
+ring.rotation.x=-Math.PI/2;ring.position.set(dx,.095,dz);g.add(ring);
+const gp=proto.clone();gp.traverse(o=>{if(o.isMesh){o.material=GM[t];o.castShadow=false}});gp.position.set(dx,0,dz);g.add(gp);
+holes.push({dx,dy:a.dy*k,t,rm,gp})})});
+return g}
+/* state */
+let ghostOn=true,tmr;
+const say=t=>{$('msg').textContent=t;clearTimeout(tmr);tmr=setTimeout(()=>$('msg').textContent=HINT,2600)};
+const inb=(f,r)=>f>=0&&f<8&&r>=0&&r<8;
+const ok=h=>inb(pf+h.dx,pr+h.dy)&&(h.t!='f'||pr==1);
+const white=new T.Color('#ffffff');
+function refresh(){sq.forEach(s=>s.m.color.set(s.base));let n=0,cp=0;
+holes.forEach(h=>{const on=ok(h);h.rm.opacity=on?1:.15;h.gp.visible=on&&ghostOn;
+if(on){sq[(pr+h.dy)*8+pf+h.dx].m.color.lerp(new T.Color(CL[h.t]),.5);h.t=='c'?cp++:n++}});
+sq[pr*8+pf].m.color.lerp(white,.3);
+$('stat').textContent=`${SPEC[type].n} on ${FL[pf]}${pr+1}: ${n} square${n==1?'':'s'} in reach`+(cp?`, plus ${cp} by capture`:'')}
+function setType(t){type=t;if(t=='pawn'&&pr==0)pr=1;
+if(piece)scene.remove(piece,ruler);
+piece=makePiece(t);ruler=buildRuler(SPEC[t],makePiece(t));scene.add(piece,ruler);drop=1;
+$('note').textContent=SPEC[t].d;
+document.querySelectorAll('#picks button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t==t));refresh()}
+Object.keys(SPEC).forEach(k=>{const b=document.createElement('button');b.dataset.t=k;b.innerHTML=`<span>${SPEC[k].g}\uFE0E</span>${SPEC[k].n}`;b.onclick=()=>setType(k);$('picks').appendChild(b)});
+$('gh').onclick=e=>{ghostOn=!ghostOn;e.currentTarget.setAttribute('aria-pressed',ghostOn);refresh()};
+/* camera + input */
+let th=0,ph=.95,rad=13,zoomed=0;const cl=(v,a,b)=>Math.min(b,Math.max(a,v));
+function fit(){const w=cv.clientWidth,h=cv.clientHeight;R.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();if(!zoomed)rad=cl(12/cam.aspect,13,30)}
+new ResizeObserver(fit).observe(cv);
+const RC=new T.Raycaster(),P=new Map();let moved=0;
+function tap(e){const b=cv.getBoundingClientRect();RC.setFromCamera(new T.Vector2((e.clientX-b.left)/b.width*2-1,-(e.clientY-b.top)/b.height*2+1),cam);
+const hit=RC.intersectObjects(sqm)[0];if(!hit)return;const{f,r}=hit.object.userData;if(f==pf&&r==pr)return;
+const h=holes.find(h=>pf+h.dx==f&&pr+h.dy==r),name=FL[f]+(r+1);
+if(h&&ok(h)&&h.t!='c'){pf=f;pr=r;refresh();say(`Moved to ${name}.`)}
+else if(h&&h.t=='c'&&ok(h))say(`${name} is capture-only: the pawn needs an enemy piece there.`);
+else if(h&&h.t=='f')say(`The pawn can only advance two squares from its starting rank.`);
+else{const s=sq[r*8+f];s.m.color.set('#ff5d73');setTimeout(refresh,450);say(`The ${SPEC[type].n.toLowerCase()} can’t reach ${name}.`)}}
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);P.set(e.pointerId,[e.clientX,e.clientY]);moved=0});
+cv.addEventListener('pointermove',e=>{const o=P.get(e.pointerId);if(!o)return;const n=[e.clientX,e.clientY];
+if(P.size==2){const q=[...P].find(([k])=>k!=e.pointerId)[1];rad=cl(rad*Math.hypot(o[0]-q[0],o[1]-q[1])/Math.hypot(n[0]-q[0],n[1]-q[1]),7,34);zoomed=1;moved=99}
+else{th-=(n[0]-o[0])*.008;ph=cl(ph-(n[1]-o[1])*.008,.2,1.45);moved+=Math.abs(n[0]-o[0])+Math.abs(n[1]-o[1])}
+P.set(e.pointerId,n)});
+cv.addEventListener('pointerup',e=>{if(P.size==1&&moved<6)tap(e);P.delete(e.pointerId)});
+cv.addEventListener('pointercancel',e=>P.delete(e.pointerId));
+cv.addEventListener('wheel',e=>{e.preventDefault();rad=cl(rad*(1+e.deltaY*.001),7,34);zoomed=1},{passive:false});
+function loop(){requestAnimationFrame(loop);const tx=wx(pf),tz=wz(pr);vx+=(tx-vx)*.18;vz+=(tz-vz)*.18;
+const lift=Math.min(.7,Math.hypot(tx-vx,tz-vz)*.3);drop*=.9;if(drop<.003)drop=0;
+piece.position.set(vx,lift,vz);ruler.position.set(vx,lift+drop*4+.001,vz);
+const s=Math.sin(ph);cam.position.set(rad*s*Math.sin(th),rad*Math.cos(ph),rad*s*Math.cos(th));cam.lookAt(0,-.3,0);R.render(scene,cam)}
+say(HINT);setType('rook');fit();loop();
+</script></body></html>
